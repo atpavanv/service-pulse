@@ -9,7 +9,7 @@ import time
 
 from .config import load_config
 from .dashboard import render
-from .export import ENDPOINT_FIELDS, INCIDENT_FIELDS, render_csv
+from .export import ENDPOINT_FIELDS, INCIDENT_FIELDS, render_csv, write_private_report
 from .probe import check_all
 from .store import Metrics
 
@@ -78,9 +78,7 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     print(render_csv(rows, INCIDENT_FIELDS), end="")
             else:
-                if args.output.resolve() == args.db.resolve():
-                    raise ValueError("dashboard cannot overwrite database")
-                args.output.write_text(render(report), encoding="utf-8")
+                write_private_report(args.output, render(report), database=args.db)
                 print(args.output)
         return 0
     except KeyboardInterrupt:

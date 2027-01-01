@@ -4,6 +4,8 @@ import csv
 import json
 from pathlib import Path
 import socket
+import os
+import stat
 import sqlite3
 import tempfile
 import threading
@@ -14,7 +16,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from servicepulse.cli import main
 from servicepulse.config import Endpoint, load_config
 from servicepulse.dashboard import render
-from servicepulse.export import render_csv, ENDPOINT_FIELDS
+from servicepulse.export import render_csv, ENDPOINT_FIELDS, write_private_report
 from servicepulse.probe import Observation, check, check_all, check_isolated
 from servicepulse.store import Metrics
 
@@ -238,6 +240,35 @@ class MetricsTests(unittest.TestCase):
             self.db.record([Observation("good", self.now, True, 200, 1, None),
                             Observation("invalid", self.now, True, 200, float("inf"), None)])
         self.assertEqual(self.db.report(now=self.now)["endpoints"], [])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permissions")
+    def test_private_db_and_atomic_report_permissions(self):
+        path = Path(self.db.conn.execute("PRAGMA database_list").fetchone()[2])
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        output = path.parent / "report.html"
+        output.write_text("old")
+        write_private_report(output, "updated", path)
+        self.assertEqual(output.read_text(), "updated")
+        self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o600)
+        for target in (path, Path(str(path)+"-wal"), Path(str(path)+"-shm")):
+            with self.subTest(path=target), self.assertRaises(ValueError):
+                write_private_report(target, "bad", path)
+        self.assertEqual(self.db.report(now=self.now)["endpoints"], [])
+
+    def test_report_snapshot_ignores_concurrent_write(self):
+        path = Path(self.db.conn.execute("PRAGMA database_list").fetchone()[2])
+        n = self.now
+        self.db.record([Observation("web", n-20, True, 200, 1, None)])
+        with Metrics(path) as other:
+            self.db.conn.execute("BEGIN")
+            # Fix this reader's snapshot before the concurrent writer commits.
+            self.db.conn.execute("SELECT COUNT(*) FROM observations").fetchone()
+            other.record([Observation("web", n-10, False, 503, 2, "unexpected_status")])
+            summary = self.db.report(now=n)
+            self.assertEqual(summary["endpoints"][0]["latest_status"], 200)
+            self.assertEqual(summary["open_incident_count"], 0)
+            self.db.conn.rollback()
+        self.assertEqual(self.db.report(now=n)["open_incident_count"], 1)
 
     def test_csv_formula_injection_escaped(self):
         text = render_csv([{"name": "=1+1", "latest_error": "  @bad", "checks": 1}], ENDPOINT_FIELDS)

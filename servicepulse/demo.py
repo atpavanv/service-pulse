@@ -8,6 +8,7 @@ import time
 
 from .config import Endpoint
 from .dashboard import render
+from .export import write_private_report
 from .probe import check_all
 from .store import Metrics
 
@@ -37,7 +38,7 @@ def main():
             for unavailable in (False, True, False):
                 server.unavailable = unavailable
                 db.record(check_all(endpoints))
-            args.output.write_text(render(db.report()), encoding="utf-8")
+            write_private_report(args.output, render(db.report()))
         print(f"Synthetic localhost demonstration saved to {args.output}")
     finally:
         server.shutdown()

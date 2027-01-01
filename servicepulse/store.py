@@ -2,6 +2,7 @@
 from __future__ import annotations
 from pathlib import Path
 import math
+import os
 import sqlite3
 import time
 from typing import Any
@@ -11,8 +12,14 @@ from . import incidents
 
 class Metrics:
     def __init__(self, database: Path | str):
-        path = Path(database)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path = Path(database).resolve()
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(fd)
         self.conn = sqlite3.connect(path, timeout=10)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
@@ -67,6 +74,19 @@ class Metrics:
         if not 1 <= window_hours <= 24 * 365:
             raise ValueError("window must be 1–8,760 hours")
         now = time.time() if now is None else now
+        if not math.isfinite(now) or not 0 <= now <= 253402300799:
+            raise ValueError("invalid report timestamp")
+        # Keep aggregate, transition, and incident queries on a single WAL
+        # snapshot, even while another monitor commits a new round.
+        if self.conn.in_transaction:
+            return self._report_snapshot(window_hours, now)
+        self.conn.execute("BEGIN")
+        try:
+            return self._report_snapshot(window_hours, now)
+        finally:
+            self.conn.rollback()
+
+    def _report_snapshot(self, window_hours: int, now: float) -> dict[str, Any]:
         cutoff = now - window_hours * 3600
         # Exact nearest-rank percentiles for successful probes only. Window queries
         # let SQLite process rows without building Python arrays of all observations.
