@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "service-pulse-monitor"
+version = "0.1.0"
+description = "Dependency-free HTTP synthetic health monitoring and latency reporting"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+servicepulse = "servicepulse.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["servicepulse*"]
