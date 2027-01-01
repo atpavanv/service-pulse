@@ -15,12 +15,23 @@ from servicepulse.cli import main
 from servicepulse.config import Endpoint, load_config
 from servicepulse.dashboard import render
 from servicepulse.export import render_csv, ENDPOINT_FIELDS
-from servicepulse.probe import Observation, check, check_all
+from servicepulse.probe import Observation, check, check_all, check_isolated
 from servicepulse.store import Metrics
 
 
 class TestHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/trickle":
+            try:
+                # Every individual socket operation finishes quickly while the
+                # full header read takes much longer than the configured deadline.
+                for char in b"HTTP/1.0 200 OK\r\nX-Description: slow\r\n\r\n":
+                    self.wfile.write(bytes([char]))
+                    self.wfile.flush()
+                    time.sleep(.03)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         if self.path == "/slow":
             time.sleep(.25)
         if self.path == "/redirect":
@@ -69,6 +80,19 @@ class ProbeTests(unittest.TestCase):
         result = check(Endpoint("slow", self.url + "/slow", timeout=.1))
         self.assertEqual(result.error, "timeout")
         self.assertIsNone(result.status)
+
+    def test_hard_deadline_interrupts_drip_fed_headers(self):
+        endpoint = Endpoint("trickle", self.url + "/trickle", timeout=.3)
+        result = check_isolated(endpoint)
+        self.assertFalse(result.healthy)
+        self.assertEqual(result.error, "deadline_exceeded")
+        self.assertLess(result.latency_ms, 1500)
+
+    def test_isolated_probe_success(self):
+        [result] = check_all([Endpoint("ok", self.url + "/ok", timeout=2.0)],
+                             hard_deadline=True)
+        self.assertTrue(result.healthy)
+        self.assertEqual(result.status, 200)
 
     def test_connection_refused(self):
         with socket.socket() as sock:

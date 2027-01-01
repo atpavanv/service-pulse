@@ -24,6 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--interval", type=float, default=10)
     run.add_argument("--workers", type=int, default=8)
     run.add_argument("--retain-days", type=int, default=30)
+    run.add_argument("--hard-deadline", action="store_true", help="Kill isolated probe workers when the total deadline expires")
     run.add_argument("--fail-on-unhealthy", action="store_true", help="Exit 2 if any check during this run fails")
     for command in ("report", "incidents", "dashboard"):
         child = sub.add_parser(command)
@@ -46,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
             with Metrics(args.db) as db:
                 for round_no in range(args.rounds):
                     started = time.monotonic()
-                    observations = check_all(endpoints, args.workers)
+                    observations = check_all(endpoints, args.workers, hard_deadline=args.hard_deadline)
                     db.record(observations, retain_days=args.retain_days)
                     had_failure |= any(not observation.healthy for observation in observations)
                     print(json.dumps({
