@@ -39,6 +39,19 @@ def render(report: dict[str, Any]) -> str:
             + ('recovered' if item["healthy"] else 'started failing')
             + f' ({_value(item["status"] or item["error"])})</li>'
         )
+    lifecycle = []
+    for item in report.get("incidents", []):
+        state = "Open" if item["state"] == "open" else "Resolved"
+        klass = "failing" if state == "Open" else "healthy"
+        lifecycle.append(
+            f'<tr><th scope="row">{escape(item["name"])}</th>'
+            f'<td><span class="{klass}">{state}</span></td>'
+            f'<td>{_date(item["opened_at"])}</td>'
+            f'<td>{_date(item["closed_at"]) if item["closed_at"] is not None else "—"}</td>'
+            f'<td>{item["elapsed_seconds"]:.1f}</td>'
+            f'<td>{item["failed_samples"]}</td><td>{_value(item["last_error"])}</td></tr>'
+        )
+    lifecycle_rows = "".join(lifecycle) or '<tr><td colspan="7">No overlapping incidents.</td></tr>'
     generated = _date(report["generated_at"])
     endpoint_rows = "".join(rows) or '<tr><td colspan="9">No checks in this time window.</td></tr>'
     incident_list = "".join(incidents) or '<li>No recorded transitions in this time window.</li>'
@@ -63,11 +76,16 @@ li{{padding:9px 0}}footer{{font-size:.88rem;color:var(--muted);margin-top:36px}}
 <h1>ServicePulse</h1><p>Last generated {generated} · Window: {report["window_hours"]} hours</p>
 <div class="cards"><div class="card">Observed endpoints<b>{checked_count}</b></div>
 <div class="card">Latest passing<b>{healthy_count}</b></div>
-<div class="card">Latest failing<b>{checked_count-healthy_count}</b></div></div>
+<div class="card">Latest failing<b>{checked_count-healthy_count}</b></div>
+<div class="card">Open incidents<b>{report.get("open_incident_count", 0)}</b></div></div>
 <section><h2>Endpoint health</h2><div class="table-wrap"><table>
 <thead><tr><th>Endpoint</th><th>Latest state</th><th>Checks</th><th>Success</th>
 <th>P50 (ms)</th><th>P95 (ms)</th><th>HTTP</th><th>Failure</th><th>Last check</th></tr></thead>
 <tbody>{endpoint_rows}</tbody></table></div></section>
+<section><h2>Incident lifecycle</h2><p>Open incidents survive raw observation retention. Durations are inferred from sampled checks, not exact outage intervals.</p>
+<div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>State</th><th>Opened</th>
+<th>Recovered</th><th>Elapsed (s)</th><th>Failed samples</th><th>Last failure</th></tr></thead>
+<tbody>{lifecycle_rows}</tbody></table></div></section>
 <section><h2>Recent state transitions</h2><ul>{incident_list}</ul></section>
 <footer>Success reflects sampled check outcomes, not continuous availability. Latency percentiles use successful HTTP checks only. No response bodies are stored.</footer>
 </main></body></html>'''

@@ -1,6 +1,5 @@
 """Persist a sampled incident lifecycle independent of raw sample retention."""
 from __future__ import annotations
-from collections.abc import Iterable
 import sqlite3
 
 SCHEMA = """

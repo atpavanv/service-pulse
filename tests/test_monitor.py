@@ -1,5 +1,6 @@
 from contextlib import redirect_stdout
 import io
+import csv
 import json
 from pathlib import Path
 import socket
@@ -13,6 +14,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from servicepulse.cli import main
 from servicepulse.config import Endpoint, load_config
 from servicepulse.dashboard import render
+from servicepulse.export import render_csv, ENDPOINT_FIELDS
 from servicepulse.probe import Observation, check, check_all
 from servicepulse.store import Metrics
 
@@ -74,6 +76,24 @@ class ProbeTests(unittest.TestCase):
             port = sock.getsockname()[1]
             result = check(Endpoint("closed", f"http://127.0.0.1:{port}", timeout=.1))
             self.assertEqual(result.error, "connection_error")
+
+    def test_exit_code_and_report_csv(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as out:
+            directory = Path(tmp)
+            config = directory / "config.json"
+            config.write_text(json.dumps({"endpoints": [{"name": "down", "url": self.url + "/down"}]}))
+            db = directory / "metrics.sqlite"
+            self.assertEqual(main(["--db", str(db), "run", str(config), "--fail-on-unhealthy"]), 2)
+            out.seek(0)
+            out.truncate(0)
+            self.assertEqual(main(["--db", str(db), "incidents", "--open-only", "--format", "csv"]), 0)
+            incidents = list(csv.DictReader(io.StringIO(out.getvalue())))
+            self.assertEqual((incidents[0]["name"], incidents[0]["state"]), ("down", "open"))
+            out.seek(0)
+            out.truncate(0)
+            self.assertEqual(main(["--db", str(db), "report", "--format", "csv"]), 0)
+            metrics = list(csv.DictReader(io.StringIO(out.getvalue())))
+            self.assertEqual(metrics[0]["latest_status"], "503")
 
     def test_cli_integration(self):
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as out:
@@ -195,6 +215,13 @@ class MetricsTests(unittest.TestCase):
                             Observation("invalid", self.now, True, 200, float("inf"), None)])
         self.assertEqual(self.db.report(now=self.now)["endpoints"], [])
 
+    def test_csv_formula_injection_escaped(self):
+        text = render_csv([{"name": "=1+1", "latest_error": "  @bad", "checks": 1}], ENDPOINT_FIELDS)
+        row = next(csv.DictReader(io.StringIO(text)))
+        self.assertEqual(row["name"], "'=1+1")
+        self.assertEqual(row["latest_error"], "'  @bad")
+        self.assertEqual(row["checks"], "1")
+
     def test_dashboard_escapes_untrusted_db(self):
         self.db.record([Observation("<script>alert(1)</script>", self.now, False, None, 5, "<img>")])
         html = render(self.db.report(now=self.now))
@@ -202,3 +229,4 @@ class MetricsTests(unittest.TestCase):
         self.assertIn("&lt;script&gt;", html)
         self.assertIn("&lt;img&gt;", html)
         self.assertIn("Content-Security-Policy", html)
+        self.assertIn("Incident lifecycle", html)
