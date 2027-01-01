@@ -1,0 +1,6 @@
+{
+  "endpoints": [
+    {"name":"ready","url":"http://127.0.0.1:8080/ready","timeout":1.0},
+    {"name":"dependency","url":"http://127.0.0.1:8080/dependency","timeout":1.0}
+  ]
+}
