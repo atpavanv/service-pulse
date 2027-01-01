@@ -1,10 +1,12 @@
 """Transactional metric storage with time-window summaries and incident transitions."""
 from __future__ import annotations
 from pathlib import Path
+import math
 import sqlite3
 import time
 from typing import Any
 from .probe import Observation
+from . import incidents
 
 
 class Metrics:
@@ -27,6 +29,7 @@ class Metrics:
             CREATE INDEX IF NOT EXISTS observations_time ON observations(timestamp);
             CREATE INDEX IF NOT EXISTS observations_name_time ON observations(name, timestamp, id);
         """)
+        incidents.initialize(self.conn)
 
     def __enter__(self) -> Metrics:
         return self
@@ -37,14 +40,28 @@ class Metrics:
     def record(self, observations: list[Observation], *, retain_days: int = 30) -> None:
         if not 1 <= retain_days <= 365:
             raise ValueError("retention must be 1–365 days")
-        with self.conn:
-            self.conn.executemany("""
-                INSERT INTO observations(name,timestamp,healthy,status,latency_ms,error)
-                VALUES(?,?,?,?,?,?)
-            """, [(o.name, o.timestamp, o.healthy, o.status, o.latency_ms, o.error)
-                  for o in observations])
-            self.conn.execute("DELETE FROM observations WHERE timestamp < ?",
-                              (time.time() - retain_days * 86400,))
+        for o in observations:
+            if (not math.isfinite(o.timestamp) or not 0 <= o.timestamp <= 253402300799
+                    or not math.isfinite(o.latency_ms) or o.latency_ms < 0):
+                raise ValueError("non-finite or out-of-range probe timing")
+        cutoff = time.time() - retain_days * 86400
+        # Observations and incident state update atomically in the same write transaction.
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            for o in sorted(observations, key=lambda item: item.timestamp):
+                self.conn.execute("""
+                    INSERT INTO observations(name,timestamp,healthy,status,latency_ms,error)
+                    VALUES(?,?,?,?,?,?)
+                """, (o.name, o.timestamp, o.healthy, o.status, o.latency_ms, o.error))
+                incidents.advance(self.conn, o.name, o.timestamp, o.healthy, o.status, o.error)
+            self.conn.execute("DELETE FROM observations WHERE timestamp < ?", (cutoff,))
+            self.conn.execute("DELETE FROM incidents WHERE closed_at < ?", (cutoff,))
+            # Reap idle healthy endpoints after retention; open incidents remain.
+            self.conn.execute("DELETE FROM endpoint_state WHERE healthy=1 AND timestamp < ?", (cutoff,))
+            self.conn.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
 
     def report(self, window_hours: int = 24, *, now: float | None = None) -> dict[str, Any]:
         if not 1 <= window_hours <= 24 * 365:
@@ -101,4 +118,9 @@ class Metrics:
             "window_hours": window_hours,
             "endpoints": summaries,
             "transitions": [dict(row) for row in transitions],
+            "incidents": incidents.report(self.conn, cutoff, now),
+            "open_incident_count": self.conn.execute(
+                "SELECT COUNT(*) FROM incidents WHERE opened_at<=? AND (closed_at IS NULL OR closed_at>?)",
+                (now, now),
+            ).fetchone()[0],
         }

@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import socket
+import sqlite3
 import tempfile
 import threading
 import time
@@ -150,6 +151,49 @@ class MetricsTests(unittest.TestCase):
                         Observation("inside", n-5, True, 200, 5, None)], retain_days=1)
         self.assertEqual(self.db.conn.execute("SELECT COUNT(*) FROM observations").fetchone()[0], 2)
         self.assertEqual([x["name"] for x in self.db.report(1, now=n)["endpoints"]], ["inside"])
+
+    def test_incident_lifecycle_survives_retention_and_late_samples(self):
+        n = self.now
+        self.db.record([Observation("web", n-2*86400, False, 503, 20, "unexpected_status")], retain_days=1)
+        report = self.db.report(now=n)
+        self.assertEqual(report["endpoints"], [])
+        self.assertEqual(report["open_incident_count"], 1)
+        self.assertEqual(report["incidents"][0]["opened_at"], n-2*86400)
+        self.db.record([Observation("web", n-2, False, None, 100, "timeout")], retain_days=1)
+        self.db.record([Observation("web", n-5, True, 200, 5, None)], retain_days=1)
+        incident = self.db.report(now=n)["incidents"][0]
+        self.assertEqual(incident["failed_samples"], 2)
+        self.assertEqual(incident["state"], "open")
+        self.assertEqual(incident["last_error"], "timeout")
+        self.db.record([Observation("web", n-1, True, 200, 15, None)], retain_days=1)
+        final = self.db.report(now=n)
+        self.assertEqual(final["open_incident_count"], 0)
+        self.assertEqual(final["incidents"][0]["state"], "resolved")
+        self.assertEqual(final["incidents"][0]["closed_at"], n-1)
+        self.assertEqual(final["incidents"][0]["recovery_status"], 200)
+
+    def test_incident_schema_migrates_existing_samples_once(self):
+        # Model a database from before incident tracking.
+        path = Path(self.db.conn.execute("PRAGMA database_list").fetchone()[2])
+        conn = sqlite3.connect(path)
+        n = self.now
+        with conn:
+            conn.execute("DELETE FROM monitor_meta")
+            conn.execute("INSERT INTO observations(name,timestamp,healthy,status,latency_ms,error) VALUES(?,?,?,?,?,?)",
+                         ("legacy", n-1, 0, 503, 50, "unexpected_status"))
+        conn.close()
+        with Metrics(path) as reopened:
+            self.assertEqual(reopened.report(now=n)["open_incident_count"], 1)
+        with Metrics(path) as reopened:
+            report = reopened.report(now=n)
+            self.assertEqual(report["open_incident_count"], 1)
+            self.assertEqual(report["incidents"][0]["failed_samples"], 1)
+
+    def test_invalid_probe_timing_does_not_partially_persist(self):
+        with self.assertRaises(ValueError):
+            self.db.record([Observation("good", self.now, True, 200, 1, None),
+                            Observation("invalid", self.now, True, 200, float("inf"), None)])
+        self.assertEqual(self.db.report(now=self.now)["endpoints"], [])
 
     def test_dashboard_escapes_untrusted_db(self):
         self.db.record([Observation("<script>alert(1)</script>", self.now, False, None, 5, "<img>")])
